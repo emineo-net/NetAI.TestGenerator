@@ -1,41 +1,84 @@
 name: Publish NuGet Package
 
+# Releases automatically on every push to main that touches the package.
+# Version: <VersionPrefix> in the .csproj sets MAJOR.MINOR (and the start patch);
+# otherwise the patch of the latest published version is incremented by exactly 1.
+# Skip a release for a single push with "[skip ci]" in the commit message.
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches: [main]
+    paths:
+      - 'src/Libraries/NetAI.TestGenerator.Tasks/**'
+      - 'src/Libraries/NetAI.TestGenerator.Core/**'
+      - 'README.md'
+      - 'Directory.Packages.props'
+      - 'Directory.Build.targets'
+  workflow_dispatch:
+
+# Never compute two versions at the same time.
+concurrency:
+  group: nuget-release
+  cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
-      contents: read
+      id-token: write   # NuGet trusted publishing (OIDC)
+      contents: write   # create the GitHub release + tag
 
     env:
       PROJECT_PATH: src/Libraries/NetAI.TestGenerator.Tasks/NetAI.TestGenerator.Tasks.csproj
+      TEST_PROJECT_PATH: tests/UnitTests/NetAI.TestGenerator.Core.Tests/NetAI.TestGenerator.Core.Tests.csproj
+      PACKAGE_ID: netai.testgenerator.tasks   # lower case, as used by the NuGet flat container API
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # needed for the existing v* tags
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      - name: Restore dependencies
-        run: dotnet restore "$PROJECT_PATH"
-
-      - name: Build
-        run: dotnet build "$PROJECT_PATH" --configuration Release --no-restore
-
-      # ✅ NEU: Version aus dem Tag ableiten (v1.0.3 -> 1.0.3)
-      - name: Determine version from tag
+      - name: Determine next version
         id: version
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          BASE=$(grep -oP '(?<=<VersionPrefix>)[0-9]+\.[0-9]+\.[0-9]+(?=</VersionPrefix>)' "$PROJECT_PATH")
+          if [ -z "$BASE" ]; then echo "::error::No <VersionPrefix> found in $PROJECT_PATH"; exit 1; fi
 
-      # ✅ GEÄNDERT: Version beim Packen übergeben
+          # Latest stable version: from nuget.org and from git tags (tags cover the
+          # few minutes nuget.org needs to list a freshly pushed version).
+          PUBLISHED=$( (curl -fsSL "https://api.nuget.org/v3-flatcontainer/${PACKAGE_ID}/index.json" || echo '{"versions":[]}') | jq -r '.versions[]')
+          TAGGED=$(git tag -l 'v*.*.*' | sed 's/^v//')
+          LATEST=$(printf '%s\n' $PUBLISHED $TAGGED | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+
+          if [ -z "$LATEST" ]; then
+            VERSION="$BASE"
+          elif [ "$BASE" != "$LATEST" ] && [ "$(printf '%s\n%s\n' "$BASE" "$LATEST" | sort -V | tail -n 1)" = "$BASE" ]; then
+            VERSION="$BASE"   # VersionPrefix was raised by hand (new minor/major)
+          else
+            IFS=. read -r MAJOR MINOR PATCH <<< "$LATEST"
+            VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
+
+          echo "VersionPrefix: $BASE | latest published: ${LATEST:-none} | new: $VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependencies
+        run: |
+          dotnet restore "$PROJECT_PATH"
+          dotnet restore "$TEST_PROJECT_PATH"
+
+      - name: Test
+        run: dotnet test "$TEST_PROJECT_PATH" --configuration Release --no-restore
+
+      # The version goes into the build too, so the DLLs carry it (not only the .nupkg).
+      - name: Build
+        run: dotnet build "$PROJECT_PATH" --configuration Release --no-restore -p:Version=${{ steps.version.outputs.VERSION }}
+
       - name: Pack
         run: dotnet pack "$PROJECT_PATH" --configuration Release --no-build --output artifacts -p:Version=${{ steps.version.outputs.VERSION }}
 
@@ -47,6 +90,14 @@ jobs:
 
       - name: Push to NuGet.org
         run: dotnet nuget push artifacts/*.nupkg --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      # Tag + release notes from the commits since the last release.
+      # (A tag created with GITHUB_TOKEN does not start another workflow run.)
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: gh release create "v$VERSION" artifacts/*.nupkg --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
 
       - name: Upload artifacts (optional)
         if: always()
