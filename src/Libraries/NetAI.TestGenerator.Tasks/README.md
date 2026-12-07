@@ -197,6 +197,16 @@ dotnet build -p:TestGeneratorPromptOnly=true
 dotnet build -p:TestGeneratorFailOnError=true
 ```
 
+### Per file
+
+To skip a single source file, set the `TestGeneration` metadata on its `Compile` item:
+
+```xml
+<ItemGroup>
+  <Compile Update="Infrastructure\StartupRunner.cs" TestGeneration="false" />
+</ItemGroup>
+```
+
 ### `buildConfigurationFilter`
 
 The `buildConfigurationFilter` setting in `aisettings.json` decides *when* the task is active:

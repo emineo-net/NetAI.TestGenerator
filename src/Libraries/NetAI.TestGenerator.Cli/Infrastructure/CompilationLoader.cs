@@ -35,7 +35,8 @@ public static class CompilationLoader
         Action<string>? log,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(projectPath) || !File.Exists(projectPath = Path.GetFullPath(projectPath)))
+        if (string.IsNullOrWhiteSpace(targetFile) || string.IsNullOrWhiteSpace(projectPath) ||
+            !File.Exists(projectPath = Path.GetFullPath(projectPath)))
         {
             return null;
         }

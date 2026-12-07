@@ -24,6 +24,9 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
 
     private const int MaxEnvRetries = 2;
 
+    /// <summary>Suffix of the backup written next to an existing test file while it is being validated.</summary>
+    private const string BackupSuffix = ".netai.bak";
+
     private static readonly TimeSpan EnvRetryDelay = TimeSpan.FromSeconds(5);
 
     private const string GenerationSystemPrompt =
@@ -52,13 +55,13 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
 
     private readonly AiPromptBuilderSimple _promptBuilder = new();
 
-    private readonly TestCodeBeautifier _testCodeBeautifier = new();
-
     private readonly TestFramework _testFramework;
 
     private bool _disposed;
 
     private LocalLlmClient? _llmClient;
+
+    private TestProjectManager? _testProjectManager;
 
     /// <summary>Creates an orchestrator for generating tests from source files.</summary>
     public TetsGeneratorOrchestrator(HttpClient? httpClient = null) : this(TestFramework.xUnit, MockFramework.Unknown, null, httpClient)
@@ -94,6 +97,31 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
             }
 
             return _llmClient ??= new LocalLlmClient(_config?.AiConfiguration ?? new LlmConnectionSettings(), _httpClient);
+        }
+    }
+
+    /// <summary>
+    /// One manager per orchestrator, so its solution type scan is done once per run and not once per source file.
+    /// </summary>
+    private TestProjectManager TestProjectManager
+    {
+        get
+        {
+            if (_testProjectManager is not null)
+            {
+                return _testProjectManager;
+            }
+
+            var manager = new TestProjectManager(testFramework: _testFramework, mockFramework: _mockFramework);
+            foreach (var packageId in _config?.AllowedPackages ?? Enumerable.Empty<string>())
+            {
+                if (!string.IsNullOrWhiteSpace(packageId))
+                {
+                    manager.AllowedPackageIds.Add(packageId.Trim());
+                }
+            }
+
+            return _testProjectManager = manager;
         }
     }
 
@@ -216,14 +244,7 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
 
             log.Info($"[NetAI] File '{Path.GetFileName(sourceFilePath)}' contains {targetClasses.Count} class(es) to process.");
 
-            var testProjectManager = new TestProjectManager(testFramework: _testFramework, mockFramework: _mockFramework);
-            foreach (var packageId in _config?.AllowedPackages ?? Enumerable.Empty<string>())
-            {
-                if (!string.IsNullOrWhiteSpace(packageId))
-                {
-                    testProjectManager.AllowedPackageIds.Add(packageId.Trim());
-                }
-            }
+            var testProjectManager = TestProjectManager;
 
             var testTemplate = _testFramework.TemplateName();
 
@@ -287,23 +308,84 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
         BuildLogger.Info(testFilePath);
         log.Info($"[NetAI] Starting analysis for class: {className}");
 
-        // Keep the original test file in memory. Validation overwrites the file on disk, so it is
-        // restored in the finally block no matter how the method loop ends (success, failure, exception, cancel).
-        string? originalContent = null;
-        if (File.Exists(testFilePath))
+        // Validation overwrites the test file on disk. The original is kept in memory AND in a backup file, so it
+        // survives a hard abort (second Ctrl+C, closed IDE, crash); a leftover backup is restored on the next run.
+        var backupPath = testFilePath + BackupSuffix;
+        string? originalContent;
+        try
         {
-            try
+            originalContent = ReadOriginalTestFile(testFilePath, backupPath, log);
+            if (originalContent is not null)
             {
-                originalContent = File.ReadAllText(testFilePath);
-            }
-            catch (Exception ex)
-            {
-                log.Error($"[NetAI] Cannot read existing test file {testFilePath}: {ex.Message}. Skipping class to avoid data loss.");
-                ctx.Failed++;
-                return;
+                File.WriteAllText(backupPath, originalContent, Encoding.UTF8);
             }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Error($"[NetAI] Cannot read or back up existing test file {testFilePath}: {ex.Message}. Skipping class to avoid data loss.");
+            ctx.Failed++;
+            return;
+        }
 
+        var completed = false;
+        try
+        {
+            await ProcessClassMethodsAsync(ctx, targetClass, testFilePath, testClassName, testNamespace, originalContent, ct)
+                .ConfigureAwait(false);
+            completed = true;
+        }
+        finally
+        {
+            // On success the file is either restored or deliberately written; otherwise put the original back first.
+            var safe = completed || RestoreTestFile(testFilePath, originalContent, log);
+            if (safe)
+            {
+                TryDeleteFile(backupPath);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the original content of the test file. If a backup from an aborted run exists, it is the original:
+    /// it is written back to the test file and returned.
+    /// </summary>
+    private static string? ReadOriginalTestFile(string testFilePath, string backupPath, GeneratorLogger? log)
+    {
+        if (File.Exists(backupPath))
+        {
+            var backup = File.ReadAllText(backupPath);
+            if (!File.Exists(testFilePath) || !string.Equals(File.ReadAllText(testFilePath), backup, StringComparison.Ordinal))
+            {
+                File.WriteAllText(testFilePath, backup, Encoding.UTF8);
+                log.Warning($"[NetAI] Restored {Path.GetFileName(testFilePath)} from the backup of an aborted run.");
+            }
+
+            return backup;
+        }
+
+        return File.Exists(testFilePath) ? File.ReadAllText(testFilePath) : null;
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A leftover backup is harmless: the next run restores it (it equals the original).
+        }
+    }
+
+    private async Task ProcessClassMethodsAsync(RunContext ctx, TypeDeclarationSyntax targetClass, string testFilePath,
+        string testClassName, string testNamespace, string? originalContent, CancellationToken ct)
+    {
+        var log = ctx.Log;
+        var className = targetClass.Identifier.Text;
         var coveredTestNames = GetTestMethodNames(originalContent);
         var snippets = new List<Snippet>();
         var failedInClass = 0;
@@ -533,7 +615,7 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
             log.Info($"[NetAI] Prompt with semantic context saved: {promptPath}");
         }
 
-        var response = await LlmClient.AskAsync(basePrompt, GenerationSystemPrompt, ct).ConfigureAwait(false);
+        var response = await LlmClient.AskAsync(basePrompt, BuildGenerationSystemPrompt(), ct).ConfigureAwait(false);
         var testMethodCode = ExtractTestClass(response);
         BuildLogger.Info(testMethodCode);
 
@@ -566,7 +648,6 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
 
         var aiAttempts = 0;
         var envAttempts = 0;
-        var roslynFixApplied = false;
 
         while (true)
         {
@@ -613,23 +694,8 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
                 continue;
             }
 
-            if (!roslynFixApplied && result.CompilerErrors?.Any() == true)
-            {
-                var codeForRoslyn = result.TestClassCode ?? validationClassStructure;
-                var roslynFixed = await _testCodeBeautifier.TryFixCompilerErrorsAsync(
-                    codeForRoslyn, result.CompilerErrors, _testFramework, _mockFramework, ct).ConfigureAwait(false);
-
-                roslynFixApplied = true;
-
-                if (!string.Equals(roslynFixed, codeForRoslyn, StringComparison.Ordinal))
-                {
-                    BuildLogger.Info(roslynFixed);
-                    log.Info("[NetAI] Roslyn automatically added missing using directives; retrying compilation without AI.");
-                    testMethodCode = ExtractTestClass(roslynFixed);
-                    continue;
-                }
-            }
-
+            // Missing usings were already fixed by TestCodeProcessor (same TypeNamespaceMap) and by TestProjectManager;
+            // what is left needs the AI.
             if (aiAttempts >= MaxAiRetries)
             {
                 log.Warning($"[NetAI] Reached {MaxAiRetries} AI repair attempts for '{methodName}'. Giving up.");
@@ -661,9 +727,6 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
             var correctedOutput = await LlmClient.AskAsync(errorPrompt, RepairSystemPrompt, ct).ConfigureAwait(false);
             testMethodCode = ExtractTestClass(correctedOutput);
             BuildLogger.Info(testMethodCode);
-
-            // A new AI version gets its own chance for the cheap Roslyn using-fix.
-            roslynFixApplied = false;
         }
 
         log.Warning($"[NetAI] Could not generate a compilable test for '{methodName}'.");
@@ -673,6 +736,16 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The built-in generation instructions plus the user's <c>aiConfiguration.systemPrompt</c> (style rules such as AAA).
+    /// The built-in part always comes first because the skeleton contract depends on it.
+    /// </summary>
+    private string BuildGenerationSystemPrompt()
+    {
+        var custom = _config?.AiConfiguration?.SystemPrompt;
+        return string.IsNullOrWhiteSpace(custom) ? GenerationSystemPrompt : GenerationSystemPrompt + "\n" + custom!.Trim();
     }
 
     /// <summary>Keeps only the errors of the generated test file so the AI is not distracted by unrelated files.</summary>
@@ -693,7 +766,8 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
         return relevant.Length == 0 ? allErrors : relevant;
     }
 
-    private static void RestoreTestFile(string testFilePath, string? originalContent, GeneratorLogger? log)
+    /// <summary>Puts the original test file back (or deletes a file that did not exist before). Returns <c>false</c> on failure.</summary>
+    private static bool RestoreTestFile(string testFilePath, string? originalContent, GeneratorLogger? log)
     {
         try
         {
@@ -704,17 +778,20 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
                     File.Delete(testFilePath);
                 }
 
-                return;
+                return true;
             }
 
             if (!File.Exists(testFilePath) || !string.Equals(File.ReadAllText(testFilePath), originalContent, StringComparison.Ordinal))
             {
                 File.WriteAllText(testFilePath, originalContent, Encoding.UTF8);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             log.Error($"[NetAI] Could not restore test file {testFilePath}: {ex.Message}");
+            return false;
         }
     }
 
@@ -1314,8 +1391,10 @@ public sealed class TetsGeneratorOrchestrator : IDisposable
 
                     case UnitTestSkeletonGenerator.SkeletonMode.StaticOrAbstract:
                         sb.AppendLine("Mode: StaticOrAbstract.");
-                        sb.AppendLine(
-                            $"- `{sk.SutTypeName}` cannot be instantiated. Call `{sk.SutTypeName}.{sk.TargetMethodName}(...)` directly.");
+                        sb.AppendLine(sk.Strategy == UnitTestSkeletonGenerator.TestStrategy.Reflection
+                            ? $"- `{sk.SutTypeName}` cannot be instantiated and `{sk.TargetMethodName}` is not accessible. " +
+                              "Invoke it via reflection (BindingFlags.NonPublic | BindingFlags.Static)."
+                            : $"- `{sk.SutTypeName}` cannot be instantiated. Call `{sk.SutTypeName}.{sk.TargetMethodName}(...)` directly.");
                         sb.AppendLine("- Do NOT use `new` or `_sut`.");
                         break;
 

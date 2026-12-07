@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     {
         //  await DownloadViaCloudFlare.DownloadWithCloudFlare();
 
+#pragma warning disable CS0618 // Demo of the legacy prompt builder
         var builder = new AiPromptBuilder(@"C:\Users\steph\source\repos\NetAI.TestGenerator\src\UI\WpftranlationTestApp\aisettings.json");
 
         // Angenommen, du analysierst gerade einen "OrderController"

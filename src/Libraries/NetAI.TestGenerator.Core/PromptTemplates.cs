@@ -4,6 +4,7 @@
 public static class PromptTemplates
 {
     /// <summary>Template for generating a unit test from a method and its containing class.</summary>
+    [Obsolete("Not used by the test generation pipeline (TetsGeneratorOrchestrator); will be removed in the next major version.")]
     public const string UnitTestGenerator = """
                                             You are an expert in software quality and C# .NET 10 unit testing.
                                             Write a unit test for a method that compiles immediately.
@@ -53,6 +54,7 @@ public static class PromptTemplates
                                             """;
 
     /// <summary>Template for repairing a generated test while retaining the original generation rules.</summary>
+    [Obsolete("Not used by the test generation pipeline (TetsGeneratorOrchestrator); will be removed in the next major version.")]
     public const string UnitTestFixer = """
                                         The C# unit test you generated produced an error during compilation (dotnet build).
 

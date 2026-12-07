@@ -268,6 +268,8 @@ Whether you use the task or the CLI, everything is driven by a single `aisetting
 }
 ```
 
+> **Reserved settings:** `environment.targetDotNetVersion`, the `codeStyle` block and the `generationBehavior` block are accepted for compatibility but are **not used** by the test generator yet. The target framework comes from the test project; formatting follows the skeleton.
+
 ### Getting Started with Ollama + Qwen 2.5 14B
 
 **Qwen 2.5 14B** is a strong, compact, open-weights model that fits comfortably on a 16 GB machine, follows structured prompt formats (like the binding skeleton) reliably, and produces high-quality C# test code. It's an excellent default for NetAI.TestGenerator if you don't already have a preferred model.
@@ -321,7 +323,7 @@ The same `aiConfiguration` block works for every endpoint — only the values ch
 |------------------|----------|--------------------------|--------------------------------------------------------------------------|
 | `baseUrl`        | `string` | `http://localhost:8081/` | Endpoint URL — **must end with `/`**.                                    |
 | `timeoutMinutes` | `integer`| `5`                      | HTTP timeout in minutes.                                                 |
-| `systemPrompt`   | `string` | *(none)*                 | System role and rules for the model.                                     |
+| `systemPrompt`   | `string` | *(none)*                 | Extra rules for the model (e.g. "use AAA"). Appended to the built-in generation instructions; not used for compiler-error repair. |
 | `apiKey`         | `string` | *(none)*                 | API key directly in the file — **mutually exclusive with `apiKeyEnvVar`**. |
 | `apiKeyEnvVar`   | `string` | *(none)*                 | Name of the env var holding the key — **mutually exclusive with `apiKey`**. |
 

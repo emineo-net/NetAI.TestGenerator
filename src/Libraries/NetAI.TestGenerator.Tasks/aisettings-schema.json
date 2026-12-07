@@ -40,7 +40,7 @@
         "targetDotNetVersion": {
           "type": "string",
           "enum": [ "net6.0", "net7.0", "net8.0", "net9.0", "net10.0" ],
-          "description": "The target .NET version for generated code."
+          "description": "The target .NET version for generated code. Reserved: currently not used by the test generator."
         },
         "testProjectName": {
           "type": "string",
@@ -83,17 +83,17 @@
       "properties": {
         "useFileScopedNamespace": {
           "type": "boolean",
-          "description": "Use C# file-scoped namespaces instead of traditional blocks."
+          "description": "Use C# file-scoped namespaces instead of traditional blocks. Reserved: currently not used by the test generator."
         },
         "useAsyncSuffix": {
           "type": "boolean",
-          "description": "Require the 'Async' suffix for asynchronous methods."
+          "description": "Require the 'Async' suffix for asynchronous methods. Reserved: currently not used by the test generator."
         },
         "maxLineLength": {
           "type": "integer",
           "minimum": 60,
           "maximum": 200,
-          "description": "Maximum line length before wrapping."
+          "description": "Maximum line length before wrapping. Reserved: currently not used by the test generator."
         }
       }
     },
@@ -104,16 +104,16 @@
         "testStrategy": {
           "type": "string",
           "enum": [ "Both", "Unit", "Integration" ],
-          "description": "The test generation strategy."
+          "description": "The test generation strategy. Reserved: currently not used by the test generator."
         },
         "splitTestsByMethod": {
           "type": "boolean",
-          "description": "Split tests into separate files based on the method."
+          "description": "Split tests into separate files based on the method. Reserved: currently not used by the test generator."
         },
         "maxTestsPerClass": {
           "type": "integer",
           "minimum": 1,
-          "description": "Maximum number of test methods per generated class."
+          "description": "Maximum number of test methods per generated class. Reserved: currently not used by the test generator."
         }
       }
     },

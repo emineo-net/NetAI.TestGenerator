@@ -7,6 +7,7 @@ using Scriban;
 namespace NetAI.TestGenerator.Core.Services;
 
 /// <summary>Builds test-generation prompts from project settings and source code.</summary>
+[Obsolete("Not used by the test generation pipeline (TetsGeneratorOrchestrator); will be removed in the next major version.")]
 public class AiPromptBuilder
 {
     private readonly string _configFilePath;

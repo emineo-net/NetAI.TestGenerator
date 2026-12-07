@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using NetAI.TestGenerator.Core.Models.Enums;
 
@@ -82,6 +83,13 @@ internal static class TrivialTestGenerator
     {
         var type = symbol.ContainingType;
         if (type is null || type.ContainingType is not null)
+        {
+            return false;
+        }
+
+        // The snippet calls the method directly; private/protected members would fail with CS0122.
+        // Those methods are left to the AI path, which can use the Reflection strategy.
+        if (!IsCallableFromTestProject(symbol.DeclaredAccessibility) || !IsCallableFromTestProject(type.DeclaredAccessibility))
         {
             return false;
         }
@@ -262,6 +270,9 @@ namespace {ns};
 }}";
     }
 
+    private static bool IsCallableFromTestProject(Accessibility accessibility) =>
+        accessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal;
+
     private static string FormatConstant(object? value, ITypeSymbol returnType)
     {
         if (value is null)
@@ -279,15 +290,21 @@ namespace {ns};
                 }
             }
 
-            return $"({enumType.Name}){Convert.ToString(value, CultureInfo.InvariantCulture)}";
+            // Parenthesized so that a negative value is a cast, not a subtraction: (Kind)(-1).
+            return $"({enumType.Name})({Convert.ToString(value, CultureInfo.InvariantCulture)})";
         }
 
         return value switch
         {
             bool b => b ? "true" : "false",
-            string s => "\"" +
-                        s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"",
-            char c => "'" + (c == '\'' ? "\\'" : c == '\\' ? "\\\\" : c.ToString()) + "'",
+            string s => SymbolDisplay.FormatLiteral(s, quote: true),
+            char c => SymbolDisplay.FormatLiteral(c, quote: true),
+            double d when double.IsNaN(d) => "double.NaN",
+            double d when double.IsPositiveInfinity(d) => "double.PositiveInfinity",
+            double d when double.IsNegativeInfinity(d) => "double.NegativeInfinity",
+            float f when float.IsNaN(f) => "float.NaN",
+            float f when float.IsPositiveInfinity(f) => "float.PositiveInfinity",
+            float f when float.IsNegativeInfinity(f) => "float.NegativeInfinity",
             double d => d.ToString("R", CultureInfo.InvariantCulture) + "d",
             float f => f.ToString("R", CultureInfo.InvariantCulture) + "f",
             decimal m => m.ToString(CultureInfo.InvariantCulture) + "m",

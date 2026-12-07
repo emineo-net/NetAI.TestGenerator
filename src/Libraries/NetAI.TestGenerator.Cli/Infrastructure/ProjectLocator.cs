@@ -6,16 +6,21 @@ namespace NetAI.TestGenerator.Cli.Infrastructure;
 public static class ProjectLocator
 {
     /// <summary>
-    /// Finds the existing test project for a source file (same rules as the MSBuild task, see <see cref="TestProjectLocator"/>).
+    /// Returns the test project directory for a source file, using the same rules as the MSBuild task
+    /// (see <see cref="TestProjectLocator.Resolve"/>): an existing test project, or the default location below the
+    /// solution directory where a new one will be created. <c>null</c> if no project or solution is found.
     /// </summary>
     public static string? ResolveTestProjectDirectory(string sourceFilePath, AiTestingConfig? config = null)
     {
-        var csproj = FindUpwards(Path.GetDirectoryName(Path.GetFullPath(sourceFilePath)), "*.csproj");
+        var csproj = FindProjectFile(sourceFilePath);
         if (csproj is null) return null;
 
-        var projectName = Path.GetFileNameWithoutExtension(csproj);
-        return TestProjectLocator.FindExisting(Path.GetDirectoryName(csproj)!, TestProjectLocator.GetTestProjectName(projectName, config));
+        return TestProjectLocator.Resolve(Path.GetDirectoryName(csproj)!, Path.GetFileNameWithoutExtension(csproj), config);
     }
+
+    /// <summary>Returns the nearest <c>.csproj</c> above a source file, or <c>null</c>.</summary>
+    public static string? FindProjectFile(string sourceFilePath) =>
+        FindUpwards(Path.GetDirectoryName(Path.GetFullPath(sourceFilePath)), "*.csproj");
 
     public static string? FindUpwards(string? startDirectory, string pattern)
     {

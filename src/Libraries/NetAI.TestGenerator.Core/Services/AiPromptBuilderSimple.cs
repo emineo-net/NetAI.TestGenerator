@@ -8,6 +8,7 @@ namespace NetAI.TestGenerator.Core.Services;
 public class AiPromptBuilderSimple
 {
     /// <summary>Builds a repair prompt that includes the generated code and compiler errors.</summary>
+    [Obsolete("Not used by the test generation pipeline (TetsGeneratorOrchestrator); will be removed in the next major version.")]
     public string FixUnittestPrompt(string generierter_code, string compiler_fehler, TestFramework testFramework = TestFramework.xUnit,
         MockFramework mockFramework = MockFramework.Unknown)
     {

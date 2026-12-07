@@ -97,9 +97,10 @@ public sealed class GenerateCommand : AsyncCommand<GenerateCommandSettings>
         LoadedCompilation? loaded = null;
         try
         {
-            if (!string.IsNullOrWhiteSpace(settings.ProjectPath))
+            var projectPath = settings.ProjectPath ?? FindCommonProject(sources, log);
+            if (!string.IsNullOrWhiteSpace(projectPath))
             {
-                loaded = await CompilationLoader.TryLoadAsync(settings.ProjectPath, Path.GetFileName(sources[0]), log.AsInfoAction(),
+                loaded = await CompilationLoader.TryLoadAsync(projectPath, Path.GetFileName(sources[0]), log.AsInfoAction(),
                     cts.Token).ConfigureAwait(false);
             }
 
@@ -114,6 +115,24 @@ public sealed class GenerateCommand : AsyncCommand<GenerateCommandSettings>
             Console.CancelKeyPress -= handler;
             loaded?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Without <c>--project</c>: finds the <c>.csproj</c> above the sources so semantic analysis is available.
+    /// Only used if all sources belong to the same project, because one compilation is shared by all files.
+    /// </summary>
+    private static string? FindCommonProject(IReadOnlyList<string> sources, GeneratorLogger? log)
+    {
+        var projects = sources.Select(ProjectLocator.FindProjectFile).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (projects is [{ } single])
+        {
+            return single;
+        }
+
+        log.Info(projects.Contains(null)
+            ? "[NetAI] No .csproj found above some source files; running without semantic analysis (pass --project)."
+            : "[NetAI] Source files belong to several projects; running without semantic analysis (pass --project).");
+        return null;
     }
 
     private static GeneratorLogger? BuildLog(GenerateCommandSettings settings)
@@ -169,7 +188,11 @@ public sealed class GenerateCommand : AsyncCommand<GenerateCommandSettings>
                 Markup.Escape(Path.GetFileName(src)),
                 Markup.Escape(className ?? "<none>"),
                 methodCount.ToString(),
-                testDir is null ? "[red]<not found>[/]" : Markup.Escape(RelativePath(testDir)));
+                testDir is null
+                    ? "[red]<not found>[/]"
+                    : Directory.Exists(testDir)
+                        ? Markup.Escape(RelativePath(testDir))
+                        : $"{Markup.Escape(RelativePath(testDir))} [yellow](will be created)[/]");
         }
 
         AnsiConsole.MarkupLine($"[blue]Dry run[/] — {sources.Count} file(s) would be processed.");
@@ -238,7 +261,8 @@ public sealed class GenerateCommand : AsyncCommand<GenerateCommandSettings>
 
             if (testDir is null)
             {
-                results.Add(new FileResult(src, "no-test-project", "Could not resolve test project directory.", null));
+                results.Add(new FileResult(src, "no-test-project",
+                    "No test project and no .sln/.slnx found above the source file; pass --test-project.", null));
                 continue;
             }
 

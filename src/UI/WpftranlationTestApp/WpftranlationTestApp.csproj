@@ -22,9 +22,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Libraries\NetAI.TestGenerator.Core\NetAI.TestGenerator.Core.csproj" />
+    <!-- Build order only: the task is imported from Tasks\build\ below, which the netstandard2.0 build of Tasks fills.
+         Without this reference both projects build in parallel and the copy into build\ races with the task run. -->
+    <ProjectReference Include="..\..\Libraries\NetAI.TestGenerator.Tasks\NetAI.TestGenerator.Tasks.csproj"
+                      ReferenceOutputAssembly="false" Private="false"
+                      SetTargetFramework="TargetFramework=netstandard2.0" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Update="AiTestGeneratorRunner.cs" TestGeneration="false" />
     <Compile Update="Locales\Resources.Designer.cs">
       <DependentUpon>Resources.resx</DependentUpon>
       <DesignTime>True</DesignTime>

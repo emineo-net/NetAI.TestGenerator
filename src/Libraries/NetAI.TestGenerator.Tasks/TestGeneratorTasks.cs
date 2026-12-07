@@ -265,9 +265,14 @@ public class TestGeneratorTask : Task, ICancelableTask
             var compilation = BuildCompilationForOrchestrator();
 
             // Use exactly the files MSBuild compiles (respects <Compile Remove>, linked files, nested projects).
+            // Files can opt out with <Compile Update="Foo.cs" TestGeneration="false" />.
+            var optedOut = new HashSet<string>(SourceFiles
+                .Where(i => string.Equals(i.GetMetadata("TestGeneration"), "false", StringComparison.OrdinalIgnoreCase))
+                .Select(i => i.GetMetadata("FullPath")), StringComparer.OrdinalIgnoreCase);
+
             var csharpFiles = GetSourcePaths()
                 .Where(f => SourceFileFilter.IsCandidate(f, ProjectDir))
-                .Where(f => f.IndexOf("AiTestGeneratorRunner", StringComparison.OrdinalIgnoreCase) < 0)
+                .Where(f => !optedOut.Contains(f))
                 .ToList();
 
             Log.LogMessage(MessageImportance.High, $"[NetAI] C# files: {csharpFiles.Count}");

@@ -19,7 +19,8 @@ public class LocalLlmClient : IDisposable
     private readonly HttpClient _http;
     private readonly LlmConnectionSettings _settings;
     private readonly bool _ownsHttpClient;
-    private readonly string _chatCompletionsPath;
+    private readonly Uri _chatCompletionsUri;
+    private readonly string? _apiKey;
 
     /// <summary>Creates a client with default local settings (for backward compatibility).</summary>
     public LocalLlmClient()
@@ -39,9 +40,9 @@ public class LocalLlmClient : IDisposable
 
         // Accept both "http://host:1234/" and "http://host:1234/v1/" – the latter would otherwise
         // resolve to ".../v1/v1/chat/completions" and fail with 404.
-        _chatCompletionsPath = baseUri.AbsolutePath.TrimEnd('/').EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+        _chatCompletionsUri = new Uri(baseUri, baseUri.AbsolutePath.TrimEnd('/').EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? "chat/completions"
-            : "v1/chat/completions";
+            : "v1/chat/completions");
 
         if (httpClient is null)
         {
@@ -54,17 +55,13 @@ public class LocalLlmClient : IDisposable
         }
         else
         {
+            // An injected client may be shared: never change its BaseAddress or default headers.
+            // Requests use an absolute URI and carry the API key per request.
             _http = httpClient;
-            _http.BaseAddress ??= baseUri;
             _ownsHttpClient = false;
         }
 
-        var apiKey = _settings.ResolveApiKey();
-        if (!string.IsNullOrWhiteSpace(apiKey))
-        {
-            _http.DefaultRequestHeaders.Authorization =
-                new AuthenticationHeaderValue("Bearer", apiKey);
-        }
+        _apiKey = _settings.ResolveApiKey();
     }
 
     /// <summary>Gets the connection settings used by this client.</summary>
@@ -92,10 +89,16 @@ public class LocalLlmClient : IDisposable
         var jsonPayload = JsonConvert.SerializeObject(payload);
         using var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
 
+        using var request = new HttpRequestMessage(HttpMethod.Post, _chatCompletionsUri) { Content = content };
+        if (!string.IsNullOrWhiteSpace(_apiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        }
+
         HttpResponseMessage response;
         try
         {
-            response = await _http.PostAsync(_chatCompletionsPath, content, ct).ConfigureAwait(false);
+            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         }
         catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
         {

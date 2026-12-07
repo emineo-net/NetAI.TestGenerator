@@ -128,6 +128,8 @@ netai generate [source] [options]
 The command:
 
 1. Resolves source files — from `--project` (via MSBuild compilation), from the given directory, or a single file.
+   Without `--project`, the nearest `.csproj` above the sources is loaded for semantic analysis, as long as all
+   sources belong to that one project; otherwise the run is syntax-only.
 2. Loads `aisettings.json` from the first source file's directory, or upward.
 3. For each source file:
    - Analyzes the first class with Roslyn.
@@ -139,13 +141,17 @@ The command:
 **Resolution order** for the test project directory:
 
 1. `--test-project <DIR>` if given.
-2. Sibling `<Project>.Tests/` searched upward from each source file.
-3. `tests/<Project>.Tests/` (or `test/`, `Tests/`, `Test/`) searched upward.
+2. An existing `<Project>.Tests/` searched upward from the source file's project: directly, or below
+   `tests/`, `test/`, `tests/UnitTests/` or `test/UnitTests/`.
+3. Otherwise a new test project is created at `<solution>/tests/UnitTests/<Project>.Tests/` (same rule as the MSBuild task).
+   `--dry-run` shows this as *(will be created)*. Without a `.sln`/`.slnx` above the source, the file is skipped.
+
+The test project name follows `environment.testProjectName` in `aisettings.json` (default `{ProjectName}.Tests`).
 
 **Examples:**
 
 ```bash
-# Single file — the sibling test project is discovered automatically
+# Single file — project and test project are found automatically (created if missing)
 netai generate ./src/MyApp/Services/OrderService.cs
 
 # A whole project via its .csproj (loads the Roslyn compilation once, then reuses it)
@@ -233,8 +239,8 @@ netai init ./src/MyApp
 | Option | Description |
 |---|---|
 | `[source]` | Source file or directory. Optional if `--project` is given. |
-| `--project <FILE>` | Path to a `.csproj`. Loads the Roslyn compilation via MSBuild **once per run**, uses its syntax trees as the source list, and enables semantic analysis. |
-| `--test-project <DIR>` | Directory of the test project. Default: sibling `<Project>.Tests` or `tests/<Project>.Tests`, searched upward from each source file. |
+| `--project <FILE>` | Path to a `.csproj`. Loads the Roslyn compilation via MSBuild **once per run**, uses its syntax trees as the source list, and enables semantic analysis. Without it, the `.csproj` above the sources is used if they all belong to one project. |
+| `--test-project <DIR>` | Directory of the test project. Default: the existing `<Project>.Tests` found upward, otherwise a new one under `<solution>/tests/UnitTests/`. |
 | `--config <FILE>` | Path to `aisettings.json`. Default: nearest file found **upward** from the first source file. |
 | `--recursive` | If `[source]` is a directory, walk subdirectories. `obj/` and `bin/` are always excluded. |
 | `--filter <GLOB>` | Only include file names matching this glob (e.g. `*.Services.cs`). Repeatable. |

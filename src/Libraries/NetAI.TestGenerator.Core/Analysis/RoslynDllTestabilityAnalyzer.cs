@@ -37,6 +37,39 @@ public sealed class RoslynDllTestabilityAnalyzer
             ["System.AppDomain"] = ("IAppEnvironment", null)
         };
 
+    /// <summary>
+    /// For types whose static API is mostly deterministic, only these members are a test blocker (clock, randomness,
+    /// machine state). <c>Path.Combine</c>, <c>Guid.Empty</c>, <c>DateTime.Parse</c> or <c>Environment.NewLine</c> are not.
+    /// Types not listed here (File, Directory, Console, ...) block on every static member.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, HashSet<string>> NonDeterministicStaticMembers =
+        new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+        {
+            ["System.IO.Path"] = new(StringComparer.Ordinal) { "GetTempPath", "GetTempFileName", "GetRandomFileName", "GetFullPath" },
+            ["System.DateTime"] = new(StringComparer.Ordinal) { "Now", "UtcNow", "Today" },
+            ["System.DateTimeOffset"] = new(StringComparer.Ordinal) { "Now", "UtcNow" },
+            ["System.Guid"] = new(StringComparer.Ordinal) { "NewGuid", "CreateVersion7" },
+            ["System.Environment"] = new(StringComparer.Ordinal)
+            {
+                "GetEnvironmentVariable", "GetEnvironmentVariables", "SetEnvironmentVariable", "GetFolderPath", "CurrentDirectory",
+                "MachineName", "UserName", "UserDomainName", "TickCount", "TickCount64", "ProcessId", "ProcessPath", "Exit",
+                "GetCommandLineArgs", "CommandLine", "ExpandEnvironmentVariables", "GetLogicalDrives", "SystemDirectory",
+                "WorkingSet", "StackTrace", "FailFast"
+            }
+        };
+
+    /// <summary>True if a static member access ties the method to real time, randomness or machine state.</summary>
+    private static bool IsBlockingStaticUse(ISymbol member)
+    {
+        if (!member.IsStatic)
+        {
+            return false;
+        }
+
+        var typeName = member.ContainingType?.OriginalDefinition.ToDisplayString(FqFormat);
+        return typeName is null || !NonDeterministicStaticMembers.TryGetValue(typeName, out var blocking) || blocking.Contains(member.Name);
+    }
+
     private static readonly HashSet<string> WpfBaseTypes = new(StringComparer.Ordinal)
     {
         "System.Windows.Window",
@@ -285,33 +318,38 @@ public sealed class RoslynDllTestabilityAnalyzer
     private static (SyntaxTree Tree, MethodDeclarationSyntax Method)? FindEquivalentDeclaration(Compilation compilation,
         MethodDeclarationSyntax external, CancellationToken ct)
     {
+        // The declaration already belongs to the compilation: use it as is (name + parameter count is ambiguous for overloads).
+        if (external.SyntaxTree is { } ownTree && compilation.ContainsSyntaxTree(ownTree))
+        {
+            return (ownTree, external);
+        }
+
         var methodName = external.Identifier.Text;
-        var paramCount = external.ParameterList.Parameters.Count;
+        var signature = GetSignatureKey(external);
         var externalPath = external.SyntaxTree?.FilePath;
         var externalFileName = string.IsNullOrEmpty(externalPath) ? null : Path.GetFileName(externalPath);
 
-        if (!string.IsNullOrEmpty(externalPath) || !string.IsNullOrEmpty(externalFileName))
+        // Search order: same full path, then same file name (two files may share a name), then every tree.
+        var passes = new List<Func<SyntaxTree, bool>>();
+        if (!string.IsNullOrEmpty(externalPath))
         {
-            foreach (var tree in compilation.SyntaxTrees)
+            passes.Add(t => string.Equals(t.FilePath, externalPath, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrEmpty(externalFileName))
+        {
+            passes.Add(t => !string.IsNullOrEmpty(t.FilePath) &&
+                            string.Equals(Path.GetFileName(t.FilePath), externalFileName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        passes.Add(_ => true);
+
+        foreach (var pass in passes)
+        {
+            foreach (var tree in compilation.SyntaxTrees.Where(pass))
             {
                 ct.ThrowIfCancellationRequested();
-                var treePath = tree.FilePath;
-                if (string.IsNullOrEmpty(treePath))
-                {
-                    continue;
-                }
-
-                var sameFullPath = !string.IsNullOrEmpty(externalPath) &&
-                                   string.Equals(treePath, externalPath, StringComparison.OrdinalIgnoreCase);
-                var sameFileName = !string.IsNullOrEmpty(externalFileName) &&
-                                   string.Equals(Path.GetFileName(treePath), externalFileName, StringComparison.OrdinalIgnoreCase);
-
-                if (!sameFullPath && !sameFileName)
-                {
-                    continue;
-                }
-
-                var match = FindMethodInTree(tree, methodName, paramCount, ct);
+                var match = FindMethodInTree(tree, methodName, signature, ct);
                 if (match != null)
                 {
                     return (tree, match);
@@ -319,24 +357,23 @@ public sealed class RoslynDllTestabilityAnalyzer
             }
         }
 
-        foreach (var tree in compilation.SyntaxTrees)
-        {
-            ct.ThrowIfCancellationRequested();
-            var match = FindMethodInTree(tree, methodName, paramCount, ct);
-            if (match != null)
-            {
-                return (tree, match);
-            }
-        }
-
         return null;
     }
 
-    private static MethodDeclarationSyntax? FindMethodInTree(SyntaxTree tree, string methodName, int paramCount, CancellationToken ct)
+    private static MethodDeclarationSyntax? FindMethodInTree(SyntaxTree tree, string methodName, string signature, CancellationToken ct)
     {
         var root = tree.GetRoot(ct);
         return root.DescendantNodes().OfType<MethodDeclarationSyntax>()
-            .FirstOrDefault(m => m.Identifier.Text == methodName && m.ParameterList.Parameters.Count == paramCount);
+            .FirstOrDefault(m => m.Identifier.Text == methodName && GetSignatureKey(m) == signature);
+    }
+
+    /// <summary>Containing type, type parameter count and parameter types: distinguishes overloads with the same parameter count.</summary>
+    private static string GetSignatureKey(MethodDeclarationSyntax method)
+    {
+        var containingType = (method.Parent as BaseTypeDeclarationSyntax)?.Identifier.Text ?? string.Empty;
+        var parameters = method.ParameterList.Parameters.Select(p =>
+            string.Concat(p.Modifiers.Select(m => m.Text + " ")) + (p.Type?.WithoutTrivia().ToString() ?? string.Empty));
+        return $"{containingType}`{method.TypeParameterList?.Parameters.Count ?? 0}({string.Join(",", parameters)})";
     }
 
     /// <summary>Builds a Roslyn compilation from source files and assembly references.</summary>
@@ -503,13 +540,6 @@ public sealed class RoslynDllTestabilityAnalyzer
             {
                 return true;
             }
-
-            var simpleName = current.Name;
-            if (simpleName is "Window" or "UserControl" or "Page" or "Application" or "DependencyObject" or "DispatcherObject"
-                or "FrameworkElement" or "UIElement" or "ContentControl" or "ItemsControl")
-            {
-                return true;
-            }
         }
 
         return false;
@@ -531,8 +561,9 @@ public sealed class RoslynDllTestabilityAnalyzer
         }).ToList();
 
         var returnTypeName = method.ReturnType.ToDisplayString(FqFormat);
-        var isTaskLike = returnTypeName.StartsWith("System.Threading.Tasks.Task", StringComparison.Ordinal) ||
-                         returnTypeName.StartsWith("System.Threading.Tasks.ValueTask", StringComparison.Ordinal);
+
+        // Not a name-prefix check: that would also match TaskCompletionSource<T> or TaskFactory.
+        var isTaskLike = UnitTestSkeletonGenerator.IsTaskLike(method.ReturnType);
 
         return new MethodFact
         {
@@ -655,7 +686,7 @@ public sealed class RoslynDllTestabilityAnalyzer
                 return;
             }
 
-            if (full is "System.Threading.Tasks.Task<>" or "System.Threading.Tasks.ValueTask<>" or "System.Threading.Tasks.Task")
+            if (UnitTestSkeletonGenerator.IsTaskLike(named))
             {
                 return;
             }
@@ -757,7 +788,7 @@ public sealed class RoslynDllTestabilityAnalyzer
                 switch (op)
                 {
                     case IInvocationOperation inv:
-                        Add(inv.TargetMethod.ContainingType, inv.TargetMethod.IsStatic, UsageKind.Call);
+                        Add(inv.TargetMethod.ContainingType, IsBlockingStaticUse(inv.TargetMethod), UsageKind.Call);
                         Add(inv.TargetMethod.ReturnType as INamedTypeSymbol, false, UsageKind.Call);
                         if (inv.Instance?.Type is INamedTypeSymbol instType)
                         {
@@ -771,7 +802,7 @@ public sealed class RoslynDllTestabilityAnalyzer
                         break;
 
                     case IFieldReferenceOperation fr:
-                        Add(fr.Field.ContainingType, fr.Field.IsStatic, UsageKind.Read);
+                        Add(fr.Field.ContainingType, IsBlockingStaticUse(fr.Field), UsageKind.Read);
                         Add(fr.Field.Type as INamedTypeSymbol, false, UsageKind.Read);
                         if (!fr.Field.IsStatic && SymbolEqualityComparer.Default.Equals(fr.Field.ContainingType, root.ContainingType) &&
                             IsFieldCreatedInternally(fr.Field, compilation))
@@ -786,7 +817,7 @@ public sealed class RoslynDllTestabilityAnalyzer
                         break;
 
                     case IPropertyReferenceOperation pr:
-                        Add(pr.Property.ContainingType, pr.Property.IsStatic, UsageKind.Read);
+                        Add(pr.Property.ContainingType, IsBlockingStaticUse(pr.Property), UsageKind.Read);
                         Add(pr.Property.Type as INamedTypeSymbol, false, UsageKind.Read);
                         break;
 

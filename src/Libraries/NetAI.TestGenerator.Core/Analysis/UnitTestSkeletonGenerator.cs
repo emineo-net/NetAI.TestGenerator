@@ -121,6 +121,7 @@ public static class UnitTestSkeletonGenerator
     }
 
     /// <summary>Generates the requested output.</summary>
+    [Obsolete("Not used by the test generation pipeline (TetsGeneratorOrchestrator); will be removed in the next major version.")]
     public static GeneratorResult Generate(string sourceCode, Compilation compilation)
     {
         try
@@ -333,10 +334,7 @@ namespace {ns}.UnitTests;
         prompt.AppendLine($"Method: `{methodName}`");
         prompt.AppendLine($"Async:  {(isAsync ? "yes" : "no")} (returns void: {returnsVoid})");
         prompt.AppendLine($"Namespace for test: `{ns}.UnitTests`");
-        if (strategy == TestStrategy.Reflection)
-        {
-            prompt.AppendLine("Access: private -> use reflection to invoke the method.");
-        }
+        AppendReflectionHint(prompt, strategy, methodName, isStatic: false);
 
         prompt.AppendLine();
 
@@ -408,6 +406,19 @@ namespace {ns}.UnitTests;
             sutTypeName, methodName, requiresSta);
     }
 
+    /// <summary>Adds the reflection instruction for the Reflection strategy (private/protected target method).</summary>
+    private static void AppendReflectionHint(StringBuilder prompt, TestStrategy strategy, string methodName, bool isStatic)
+    {
+        if (strategy != TestStrategy.Reflection)
+        {
+            return;
+        }
+
+        var flags = isStatic ? "BindingFlags.NonPublic | BindingFlags.Static" : "BindingFlags.NonPublic | BindingFlags.Instance";
+        prompt.AppendLine($"Access: `{methodName}` is not accessible from the test project -> invoke it via reflection ({flags}); " +
+                          "do not call it directly.");
+    }
+
     private static GeneratorResult CreateParameterless(string ns, string className, string sutTypeName, string testClassName,
         string methodName, bool isAsync, bool returnsVoid, TestFrameworkProfile profile, bool requiresSta, TestStrategy strategy)
     {
@@ -418,6 +429,7 @@ namespace {ns}.UnitTests;
         prompt.AppendLine($"Strategy: {strategy}");
         prompt.AppendLine();
         prompt.AppendLine($"SUT `{className}` has no constructor with parameters; no mocks are needed.");
+        AppendReflectionHint(prompt, strategy, methodName, isStatic: false);
         prompt.AppendLine($"Assertion example: {profile.AssertionExample}");
 
         var code = BuildSkeletonStructure(ns, testClassName, sutTypeName, profile, new List<string>(), new List<string>(), string.Empty,
@@ -437,8 +449,20 @@ namespace {ns}.UnitTests;
         prompt.AppendLine($"Strategy: {strategy}");
         prompt.AppendLine();
         prompt.AppendLine($"Method `{sutTypeName}.{methodName}` is static; no instance of `{className}` is needed.");
-        prompt.AppendLine($"Call `{sutTypeName}.{methodName}(...)` directly.");
+        var isReflection = strategy == TestStrategy.Reflection;
+        if (isReflection)
+        {
+            AppendReflectionHint(prompt, strategy, methodName, isStatic: true);
+        }
+        else
+        {
+            prompt.AppendLine($"Call `{sutTypeName}.{methodName}(...)` directly.");
+        }
+
         prompt.AppendLine($"Assertion example: {profile.AssertionExample}");
+        var callHint = isReflection
+            ? $"The method is not accessible: invoke it via reflection (BindingFlags.NonPublic | BindingFlags.Static)."
+            : $"Call the method directly via `{sutTypeName}.{methodName}(...)`.";
 
         var usings = string.Join(Environment.NewLine, profile.RequiredNamespaces().Select(u => $"using {u};"));
 
@@ -456,7 +480,7 @@ namespace {ns}.UnitTests;
 {classAttr}public class {testClassName}
 {{
     // `{sutTypeName}.{methodName}` is static; no instance is needed.
-    // Call the method directly via `{sutTypeName}.{methodName}(...)`.
+    // {callHint}
 
     {profile.FactAttribute(requiresSta)}
     {methodSig}

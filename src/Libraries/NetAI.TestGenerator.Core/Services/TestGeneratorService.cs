@@ -7,6 +7,7 @@ using NetAI.TestGenerator.Core.Extensions;
 namespace NetAI.TestGenerator.Core.Services;
 
 /// <summary>Reads existing test methods and creates or updates generated test class files.</summary>
+[Obsolete("Not used by the test generation pipeline (TetsGeneratorOrchestrator); will be removed in the next major version.")]
 public class TestGeneratorService
 {
     /// <summary>Reads method names from an existing test file.</summary>
