@@ -15,7 +15,7 @@ using NetAI.TestGenerator.Core.Services;
 
 namespace NetAI.TestGenerator.Core;
 
-/// <summary>Coordinates source analysis, AI-generated unit tests, and optional compile validation.</summary>
+/// <summary>Coordinates source analysis, AI-generated unit tests, and optional compile validation. </summary>
 public sealed class TetsGeneratorOrchestrator : IDisposable
 {
     private const int DefaultMaxMethodChars = 25_000;
